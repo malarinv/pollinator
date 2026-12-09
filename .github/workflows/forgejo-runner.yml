@@ -1,0 +1,100 @@
+name: forgejo-runner
+on:
+  workflow_dispatch:
+    inputs:
+      forgejo_url: {required: true, type: string}
+      uuid: {required: true, type: string}
+      token: {required: true, type: string}
+      labels_json: {required: true, type: string}
+      config_b64: {required: true, type: string}
+      mirror_images: {required: false, type: string, default: ""}
+      forgejo_registry: {required: false, type: string, default: ""}
+      forgejo_user: {required: false, type: string, default: "forgejo-oidc"}
+      forgejo_read_token: {required: false, type: string, default: ""}
+
+# Internal plumbing: dispatched by forgejo-gha-bridge; never dispatch manually.
+permissions: {}
+run-name: "Forgejo job ${{ inputs.uuid }}"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Cache forgejo-runner binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/forgejo-runner/forgejo-runner
+          key: forgejo-runner-${{ runner.os }}-${{ runner.arch }}-12.13.3-7f3cce91
+      - name: Install forgejo-runner
+        env:
+          VERSION: "12.13.3"
+          SHA256: "7f3cce915b922e6567272bf706d35c3b9cec6b69ed4d27340ace5cf52abdeefe"
+        run: |
+          set -euo pipefail
+          bin="$HOME/.cache/forgejo-runner/forgejo-runner"
+          if [ ! -x "$bin" ]; then
+            mkdir -p "$(dirname "$bin")"
+            curl -fsSLo "$bin" \
+              "https://code.forgejo.org/forgejo/runner/releases/download/v${VERSION}/forgejo-runner-${VERSION}-linux-amd64"
+          fi
+          echo "${SHA256}  $bin" | sha256sum -c -
+          sudo install -m 0755 "$bin" /usr/local/bin/forgejo-runner
+      - name: Prepare credentials and config
+        env:
+          TOKEN: ${{ inputs.token }}
+          CONFIG_B64: ${{ inputs.config_b64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" > /tmp/runner-token
+          printf '%s' "$CONFIG_B64" | base64 -d > /tmp/runner-config.yml
+          echo "::add-mask::$TOKEN"
+      - name: Run one Forgejo job
+        env:
+          FORGEJO_URL: ${{ inputs.forgejo_url }}
+          UUID: ${{ inputs.uuid }}
+          LABELS_JSON: ${{ inputs.labels_json }}
+        run: |
+          set -euo pipefail
+          mapfile -t LABELS < <(jq -r '.[] | "\(.name):docker://\(.image)"' <<< "$LABELS_JSON")
+          args=()
+          for l in "${LABELS[@]}"; do args+=(--label "$l"); done
+          timeout --signal=TERM 340m forgejo-runner -c /tmp/runner-config.yml one-job \
+            --url "$FORGEJO_URL" \
+            --uuid "$UUID" \
+            --token-url file:/tmp/runner-token \
+            --wait \
+            "${args[@]}"
+
+  mirror:
+    needs: run
+    if: inputs.mirror_images != '' && inputs.forgejo_read_token != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Install crane
+        env:
+          CRANE_VERSION: "v0.22.1"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin crane
+          crane version
+      - name: Copy images
+        env:
+          MIRROR_IMAGES: ${{ inputs.mirror_images }}
+          FORGEJO_REGISTRY: ${{ inputs.forgejo_registry }}
+          FORGEJO_USER: ${{ inputs.forgejo_user }}
+          FORGEJO_READ_TOKEN: ${{ inputs.forgejo_read_token }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$FORGEJO_READ_TOKEN" | crane auth login "$FORGEJO_REGISTRY" -u "$FORGEJO_USER" --password-stdin
+          echo "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GHCR_USER" --password-stdin
+          for pair in ${MIRROR_IMAGES//,/ }; do
+            crane copy "${pair%%=*}" "${pair#*=}"
+          done
