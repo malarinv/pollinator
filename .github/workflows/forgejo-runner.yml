@@ -20,7 +20,13 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Cache forgejo-runner binary
         uses: actions/cache@v4
         with:
@@ -40,31 +46,14 @@ jobs:
           fi
           echo "${SHA256}  $bin" | sha256sum -c -
           sudo install -m 0755 "$bin" /usr/local/bin/forgejo-runner
-      - name: Prepare credentials and config
-        env:
-          TOKEN: ${{ inputs.token }}
-          CONFIG_B64: ${{ inputs.config_b64 }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$TOKEN" > /tmp/runner-token
-          printf '%s' "$CONFIG_B64" | base64 -d > /tmp/runner-config.yml
-          echo "::add-mask::$TOKEN"
       - name: Run one Forgejo job
         env:
           FORGEJO_URL: ${{ inputs.forgejo_url }}
           UUID: ${{ inputs.uuid }}
+          TOKEN: ${{ inputs.token }}
           LABELS_JSON: ${{ inputs.labels_json }}
-        run: |
-          set -euo pipefail
-          mapfile -t LABELS < <(jq -r '.[] | "\(.name):docker://\(.image)"' <<< "$LABELS_JSON")
-          args=()
-          for l in "${LABELS[@]}"; do args+=(--label "$l"); done
-          timeout --signal=TERM 340m forgejo-runner -c /tmp/runner-config.yml one-job \
-            --url "$FORGEJO_URL" \
-            --uuid "$UUID" \
-            --token-url file:/tmp/runner-token \
-            --wait \
-            "${args[@]}"
+          CONFIG_B64: ${{ inputs.config_b64 }}
+        run: bash scripts/run-one-job.sh
 
   mirror:
     needs: run
@@ -75,6 +64,10 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install crane
         env:
           CRANE_VERSION: "v0.22.1"
@@ -83,7 +76,7 @@ jobs:
           curl -fsSL "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
             | sudo tar -xz -C /usr/local/bin crane
           crane version
-      - name: Copy images
+      - name: Mirror images
         env:
           MIRROR_IMAGES: ${{ inputs.mirror_images }}
           FORGEJO_REGISTRY: ${{ inputs.forgejo_registry }}
@@ -91,10 +84,4 @@ jobs:
           FORGEJO_READ_TOKEN: ${{ inputs.forgejo_read_token }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "$FORGEJO_READ_TOKEN" | crane auth login "$FORGEJO_REGISTRY" -u "$FORGEJO_USER" --password-stdin
-          echo "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GHCR_USER" --password-stdin
-          for pair in ${MIRROR_IMAGES//,/ }; do
-            crane copy "${pair%%=*}" "${pair#*=}"
-          done
+        run: bash scripts/mirror-images.sh
