@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 350
     permissions:
       contents: read
+      # Pull the profile's private ghcr job image before forgejo-runner starts.
+      packages: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,6 +48,17 @@ jobs:
           fi
           echo "${SHA256}  $bin" | sha256sum -c -
           sudo install -m 0755 "$bin" /usr/local/bin/forgejo-runner
+      - name: Login to ghcr for job container images
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The package must grant this repository read access (or be public);
+          # a GitHub App installation is not a ghcr credential.
+          if [ -n "${GHCR_TOKEN:-}" ]; then
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          fi
       - name: Run one Forgejo job
         env:
           FORGEJO_URL: ${{ inputs.forgejo_url }}
