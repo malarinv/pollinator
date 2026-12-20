@@ -18,13 +18,10 @@ printf '%s' "$CONFIG_B64" | base64 -d > "$CONFIG_FILE"
 echo "::add-mask::${TOKEN}"
 
 args=()
-while IFS=$'\t' read -r name image host; do
-  if [ "$host" = "true" ]; then
-    args+=(--label "${name}:host")
-  else
-    args+=(--label "${name}:docker://${image}")
-  fi
-done < <(jq -r '.[] | [.name, .image, (.host // false)] | @tsv' <<< "$LABELS_JSON")
+# Empty TSV fields collapse under a tab IFS, so the target is rendered whole.
+while IFS=$'\t' read -r name target; do
+  args+=(--label "${name}:${target}")
+done < <(jq -r '.[] | [.name, (if .host then "host" else "docker://" + .image end)] | @tsv' <<< "$LABELS_JSON")
 
 exec timeout --signal=TERM "$JOB_TIMEOUT" forgejo-runner -c "$CONFIG_FILE" one-job \
   --url "$FORGEJO_URL" \
