@@ -18,9 +18,13 @@ printf '%s' "$CONFIG_B64" | base64 -d > "$CONFIG_FILE"
 echo "::add-mask::${TOKEN}"
 
 args=()
-while IFS=$'\t' read -r name image; do
-  args+=(--label "${name}:docker://${image}")
-done < <(jq -r '.[] | [.name, .image] | @tsv' <<< "$LABELS_JSON")
+while IFS=$'\t' read -r name image host; do
+  if [ "$host" = "true" ]; then
+    args+=(--label "${name}:host")
+  else
+    args+=(--label "${name}:docker://${image}")
+  fi
+done < <(jq -r '.[] | [.name, .image, (.host // false)] | @tsv' <<< "$LABELS_JSON")
 
 exec timeout --signal=TERM "$JOB_TIMEOUT" forgejo-runner -c "$CONFIG_FILE" one-job \
   --url "$FORGEJO_URL" \
